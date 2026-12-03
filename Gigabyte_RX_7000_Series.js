@@ -3,9 +3,9 @@ export function Name() { return "Gigabyte Radeon RX 7000 Series"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "SMBUS"; }
 export function DeviceType() { return "gpu"; }
-export function Size() { return [1, 1]; }
-export function LedNames() { return ["GPU lighting"]; }
-export function LedPositions() { return [[0, 0]]; }
+export function Size() { return [5, 3]; }
+export function LedNames() { return ["Top left", "Center", "Top right", "Bottom left", "Bottom right"]; }
+export function LedPositions() { return zonePositions; }
 export function ConflictingProcesses() { return ["OpenRGB.exe", "RGBFusion.exe"]; }
 
 // OpenRGB GigabyteRGBFusion2GPUControllerDetect.cpp and pci_ids/pci_ids.h.
@@ -26,11 +26,12 @@ function findBoard(adapter) {
     const board = adapter.SubDevice();
     return boards.find(entry => entry.gpu === gpu && entry.board === board);
 }
+const zonePositions = [[0, 0], [2, 1], [4, 0], [0, 2], [4, 2]];
 const canvasMode = 1;
 const breathingMode = 2;
 const rainbowMode = 3;
 const waveMode = 7;
-let activeMode, activeSpeed, lastColor;
+let activeMode, activeSpeed, lastColors;
 let nextFrame = 0;
 let writeFailures = 0;
 let lastCanvasWrite = 0;
@@ -39,6 +40,8 @@ export function ControllableParameters() {
     return [
         {property: "gpuEffect", group: "lighting", label: "Lighting Mode", type: "combobox",
          values: ["Canvas", "Rainbow Cycle", "Breathing", "Wave"], default: "Canvas"},
+        {property: "gpuZones", group: "lighting", label: "Canvas Zone Mapping", type: "combobox",
+         values: ["Blended", "Split", "2D Zones"], default: "Blended"},
         {property: "gpuSpeed", group: "lighting", label: "Hardware Animation Speed", type: "combobox",
          values: ["Slow", "Medium", "Fast"], default: "Medium"},
         {property: "gpuTint", group: "lighting", label: "Breathing / Wave Color", type: "color",
@@ -71,41 +74,56 @@ export function Initialize() {
     if (board) device.setName(board.name);
     activeMode = undefined;
     activeSpeed = undefined;
-    lastColor = undefined;
+    lastColors = [];
     nextFrame = 0;
     writeFailures = 0;
     lastCanvasWrite = 0;
 }
 
-function applyLighting(mode, speed, color) {
+function applyLighting(mode, speed, colors) {
     if (activeMode !== mode || activeSpeed !== speed) {
         // A partial mode change invalidates the cache, including on a switch back.
         activeMode = undefined;
-        lastColor = undefined;
+        lastColors = [];
         for (let zone = 1; zone <= 5; zone++) {
             if (bus.WriteBlockWithoutRegister(8, [0x88, mode, speed, 0x63, 0, zone, 0, 0]) < 0) return false;
         }
         activeMode = mode;
         activeSpeed = speed;
     }
-    if (mode === rainbowMode || color === lastColor) return true;
-    const red = (color >> 16) & 255;
-    const green = (color >> 8) & 255;
-    const blue = color & 255;
-    const packets = [
-        [0xb0, mode, red, green, blue, red, green, blue],
-        [0xb1, mode, red, green, blue, 0, 0, 0],
-        [0x40, red, green, blue, 4, 0, 0, 0],
-        [0x40, red, green, blue, 5, 0, 0, 0],
-    ];
+    if (mode === rainbowMode) return true;
+    // The first two zones share a packet. Send the others only when they change.
+    const packets = [];
+    if (colors[0] !== lastColors[0] || colors[1] !== lastColors[1]) {
+        packets.push([0xb0, mode, ...channels(colors[0]), ...channels(colors[1])]);
+    }
+    if (colors[2] !== lastColors[2]) packets.push([0xb1, mode, ...channels(colors[2]), 0, 0, 0]);
+    for (let i = 3; i < 5; i++) {
+        if (colors[i] !== lastColors[i]) packets.push([0x40, ...channels(colors[i]), i + 1, 0, 0, 0]);
+    }
     for (const packet of packets) {
         if (bus.WriteBlockWithoutRegister(8, packet) < 0) {
-            lastColor = undefined;
+            lastColors = [];
             return false;
         }
     }
-    lastColor = color;
+    lastColors = colors;
     return true;
+}
+
+function channels(color) {
+    return [color >> 16, (color >> 8) & 255, color & 255];
+}
+
+function canvasColor(x, y) {
+    const rgb = device.color(x, y);
+    return (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+}
+
+function smallChange(color, previous) {
+    return previous !== undefined && Math.abs((color >> 16) - (previous >> 16)) <= 1 &&
+        Math.abs(((color >> 8) & 255) - ((previous >> 8) & 255)) <= 1 &&
+        Math.abs((color & 255) - (previous & 255)) <= 1;
 }
 
 export function Render() {
@@ -118,13 +136,24 @@ export function Render() {
     if (gpuEffect === "Wave") mode = waveMode;
 
     let speed = 0;
-    let color = 0;
-    if (mode === canvasMode) {
-        const rgb = device.color(0, 0);
-        color = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+    let colors;
+    const mapping = typeof gpuZones === "undefined" ? "Blended" : gpuZones;
+    if (mode === canvasMode && mapping === "2D Zones") {
+        colors = zonePositions.map(([x, y]) => canvasColor(x, y));
+    } else if (mode === canvasMode) {
+        const left = canvasColor(0, 0);
+        const right = canvasColor(4, 0);
+        if (mapping === "Split") {
+            colors = [left, right, right, left, right];
+        } else {
+            const rgb = channels(left);
+            const other = channels(right);
+            const blend = rgb.map((value, i) => Math.round((value + other[i]) / 2));
+            colors = Array(5).fill((blend[0] << 16) | (blend[1] << 8) | blend[2]);
+        }
     } else {
         speed = gpuSpeed === "Fast" ? 5 : gpuSpeed === "Slow" ? 0 : 2;
-        if (mode !== rainbowMode) color = parseInt(gpuTint.slice(1), 16);
+        colors = Array(5).fill(mode === rainbowMode ? 0 : parseInt(gpuTint.slice(1), 16));
     }
 
     // Hardware effects animate autonomously. Poll their controls four times a second.
@@ -132,13 +161,11 @@ export function Render() {
     // During a slow fade, coalesce one-step RGB changes for at most two frames.
     // Compare with the last delivered color, so small steps still accumulate.
     const tinyStep = mode === canvasMode && activeMode === canvasMode &&
-        lastColor !== undefined && Math.abs((color >> 16) - (lastColor >> 16)) <= 1 &&
-        Math.abs(((color >> 8) & 255) - ((lastColor >> 8) & 255)) <= 1 &&
-        Math.abs((color & 255) - (lastColor & 255)) <= 1;
+        colors.every((color, i) => smallChange(color, lastColors[i]));
     const age = now - lastCanvasWrite;
     const defer = tinyStep && age >= 0 && age < 80;
-    const changed = activeMode !== mode || lastColor !== color;
-    const applied = defer || applyLighting(mode, speed, color);
+    const changed = activeMode !== mode || colors.some((color, i) => color !== lastColors[i]);
+    const applied = defer || applyLighting(mode, speed, colors);
     const finished = Date.now();
     if (mode === canvasMode && applied && changed && !defer) lastCanvasWrite = finished;
     if (!applied) {
@@ -160,5 +187,5 @@ export function Render() {
 }
 
 export function Shutdown() {
-    applyLighting(canvasMode, 0, 0);
+    applyLighting(canvasMode, 0, Array(5).fill(0));
 }
