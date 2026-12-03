@@ -1,6 +1,6 @@
 # Gigabyte Radeon RX 7000 RGB for SignalRGB
 
-The plugin controls the card directly over the AMD GPU lighting bus so no need for workarounds with openrgb
+a direct control plugin through AMD GPU lighting bus so no need for workarounds with openrgb
 
 ## Features
 
