@@ -16,7 +16,7 @@ The plugin controls the card directly over the AMD GPU lighting bus so no need f
 
 ## Installation
 
-1. Open the [plugin file](./Gigabyte_RX_7900_XTX_Gaming_OC.js) on GitHub and click **Download raw file**.
+1. Open the [plugin file](./Gigabyte_RX_7000_Series.js) on GitHub and click **Download raw file**.
 2. In File Explorer, open your **Documents** folder and copy the downloaded `.js` file into `WhirlwindFX\Plugins`.
 3. Quit SignalRGB from the Windows system tray and reopen it.
 
